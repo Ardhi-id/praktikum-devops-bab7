@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: 'pip' # Cache dependencies to speed up pipeline
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pip-audit cvss
+
+      - name: Security Scan (pip-audit)
+        run: |
+          # Generate audit report in JSON, do not fail immediately (run check_security.py to fail only on high/critical)
+          pip-audit -f json -o audit.json || true
+
+      - name: Enforce Security Threshold (Fail on High/Critical)
+        run: |
+          python check_security.py
+
+      - name: Lint (flake8)
+        run: |
+          # stop the build if there are Python syntax errors or undefined names
+          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+          # exit-zero treats all errors as warnings. The GitHub editor is 127 chars wide
+          flake8 . --count --exit-zero --max-complexity=10 --max-line-length=100 --statistics
+
+      - name: Test with coverage
+        run: |
+          pytest -q --cov=calculator --cov-report=xml --cov-report=term
+          
+      - name: Enforce coverage threshold (80%)
+        run: |
+          python - << 'PY'
+          import xml.etree.ElementTree as ET
+          try:
+              tree = ET.parse('coverage.xml')
+              root = tree.getroot()
+              lines_valid = int(root.get('lines-valid', '0'))
+              lines_covered = int(root.get('lines-covered', '0'))
+              pct = (lines_covered / lines_valid) * 100 if lines_valid else 0
+              print(f"Coverage: {pct:.2f}%")
+              assert pct >= 80, f"Coverage {pct:.2f}% < 80% threshold"
+          except Exception as e:
+              print(f"Error parsing coverage: {e}")
+              import sys
+              sys.exit(1)
+          PY
